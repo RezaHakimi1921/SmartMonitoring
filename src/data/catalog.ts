@@ -72,7 +72,8 @@ export const FEATURES: Feature[] = [
   {
     id: 'brandSettings',
     title: 'تنظیمات برند',
-    description: 'باشگاه، ارزیابی، یادآورها، حداقل مبلغ پیام',
+    description:
+      'باشگاه (تخفیف‌دار / فقط تسویه / سقف اعتبار)، ارزیابی، یادآورها، حداقل مبلغ پیام',
     source: 'club',
     category: 'clubSettings',
   },

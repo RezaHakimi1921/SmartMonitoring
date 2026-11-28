@@ -944,21 +944,81 @@ async function event(ctx: BranchCtx): Promise<ReportSection> {
 
 async function brandSettings(ctx: BranchCtx): Promise<ReportSection> {
   // DiagReports.Smartwifibranchid در عمل شناسه شعبه کلاب (Branches.Id) را نگه می‌دارد.
-  const diags = await query<{ DiagType: number; Value: string; title: string }>(
-    `SELECT TOP 20 d.DiagType, d.Value, RTRIM(t.Fa_TypeName) AS title
-     FROM SmartProjectDW.dbo.DiagReports d WITH (NOLOCK)
-     LEFT JOIN SmartProjectDW.dbo.DiagType t ON t.TypeID = d.DiagType
-     WHERE d.Smartwifibranchid IN (@branchId, @sw)
-       AND ISNULL(d.IsDeleted,0)=0
-       AND d.IsDiage = 1
-       AND d.DiagType IN (10,11,13,16,18,19,33)
-     ORDER BY d.DateTime DESC`,
-    { branchId: ctx.branchId, sw: ctx.smartwifiBranchId },
-  )
+  const [diags, clubBrand] = await Promise.all([
+    query<{ DiagType: number; Value: string; title: string }>(
+      `SELECT TOP 20 d.DiagType, d.Value, RTRIM(t.Fa_TypeName) AS title
+       FROM SmartProjectDW.dbo.DiagReports d WITH (NOLOCK)
+       LEFT JOIN SmartProjectDW.dbo.DiagType t ON t.TypeID = d.DiagType
+       WHERE d.Smartwifibranchid IN (@branchId, @sw)
+         AND ISNULL(d.IsDeleted,0)=0
+         AND d.IsDiage = 1
+         AND d.DiagType IN (10,11,13,16,18,19,33)
+       ORDER BY d.DateTime DESC`,
+      { branchId: ctx.branchId, sw: ctx.smartwifiBranchId },
+    ),
+    // تنظیمات زندهٔ باشگاه (درخواست ماهک / FB تنظیمات برند)
+    query<{
+      HasDicountCanGetCredit: boolean | number | null
+      JustPaid: boolean | number | null
+      MaxDynamicCredit: number | string | null
+      MaxGenerateCredit: number | string | null
+      MaxUsableCredit: number | string | null
+      MaxCreditUsablePerDay: number | string | null
+      MinFacturePriceToCalc: number | string | null
+    }>(
+      `SELECT TOP 1
+        HasDicountCanGetCredit, JustPaid,
+        MaxDynamicCredit, MaxGenerateCredit, MaxUsableCredit,
+        MaxCreditUsablePerDay, MinFacturePriceToCalc
+       FROM SmartwifiCustomerClub.dbo.Brands WITH (NOLOCK)
+       WHERE Id = @brandId`,
+      { brandId: ctx.brandId },
+    ).catch(() => []),
+  ])
   const byType = new Map(diags.map((d) => [d.DiagType, d]))
   const logo = byType.get(16)
   const surveyOff = byType.get(10)
   const clubOff = byType.get(33)
+  const b = clubBrand[0]
+  const yesNo = (v: unknown) => (v === true || v === 1 || v === '1' ? 'بله' : 'خیر')
+  const creditCap = (v: unknown) => {
+    const n = Number(v ?? 0)
+    if (!Number.isFinite(n) || n <= 0) return 'بدون سقف / صفر'
+    return faMoneyRial(n)
+  }
+  const clubRows: { label: string; value: string }[] = b
+    ? [
+        {
+          label: 'اعتبار روی فاکتور تخفیف‌دار',
+          value: yesNo(b.HasDicountCanGetCredit),
+        },
+        {
+          label: 'فقط فاکتور تسویه‌شده',
+          value: yesNo(b.JustPaid),
+        },
+        {
+          label: 'سقف اعتبار پویا (مشتری)',
+          value: creditCap(b.MaxDynamicCredit),
+        },
+        {
+          label: 'سقف تولید اعتبار',
+          value: creditCap(b.MaxGenerateCredit),
+        },
+        {
+          label: 'سقف مصرف اعتبار',
+          value: creditCap(b.MaxUsableCredit),
+        },
+        {
+          label: 'سقف مصرف روزانه',
+          value: creditCap(b.MaxCreditUsablePerDay),
+        },
+        {
+          label: 'حداقل مبلغ فاکتور برای محاسبه',
+          value: faMoneyRial(Number(b.MinFacturePriceToCalc ?? 0)),
+        },
+      ]
+    : []
+  const discountOk = !b || !!b.HasDicountCanGetCredit
   return {
     featureId: 'brandSettings',
     title: TITLES.brandSettings,
@@ -978,15 +1038,40 @@ async function brandSettings(ctx: BranchCtx): Promise<ReportSection> {
         value: clubOff ? 'هشدار فعال' : 'بدون هشدار',
         tone: clubOff ? 'bad' : 'ok',
       },
+      {
+        label: 'اعتبار روی فاکتور تخفیف‌دار',
+        value: b ? yesNo(b.HasDicountCanGetCredit) : '—',
+        tone: !b ? 'info' : discountOk ? 'ok' : 'warn',
+        note: 'تنظیم برند باشگاه — برای تماس بعد تمدید چک شود',
+      },
+      {
+        label: 'فقط فاکتور تسویه‌شده',
+        value: b ? yesNo(b.JustPaid) : '—',
+        tone: 'info',
+        note: 'JustPaid در تنظیمات برند',
+      },
     ],
-    rows: diags.slice(0, 6).map((d) => ({
-      label: d.title?.trim() || `مورد ${d.DiagType}`,
-      value: d.Value,
-    })),
-    hints: diags.slice(0, 2).map((d) => ({
-      text: d.Value,
-      tone: 'warn' as const,
-    })),
+    rows: [
+      ...clubRows,
+      ...diags.slice(0, 6).map((d) => ({
+        label: d.title?.trim() || `مورد ${d.DiagType}`,
+        value: d.Value,
+      })),
+    ],
+    hints: [
+      ...(b
+        ? [
+            {
+              text: `تنظیمات باشگاه: تخفیف‌دار=${yesNo(b.HasDicountCanGetCredit)} · فقط تسویه=${yesNo(b.JustPaid)} · سقف پویا=${creditCap(b.MaxDynamicCredit)}`,
+              tone: (!discountOk ? 'warn' : 'ok') as 'warn' | 'ok',
+            },
+          ]
+        : []),
+      ...diags.slice(0, 2).map((d) => ({
+        text: d.Value,
+        tone: 'warn' as const,
+      })),
+    ],
   }
 }
 

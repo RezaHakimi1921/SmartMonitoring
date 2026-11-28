@@ -218,6 +218,20 @@ WHERE d.Smartwifibranchid IN (@branchId, @sw)
 ORDER BY d.DateTime DESC;`,
   },
   {
+    metricId: 'club_brand_calc_flags',
+    featureId: 'brandSettings',
+    title: 'پرچم‌های محاسبه باشگاه',
+    shouldUsePowerBI: false,
+    source: 'SmartwifiCustomerClub.dbo.Brands',
+    note:
+      'HasDicountCanGetCredit / JustPaid / سقف‌های Max* — درخواست چک در تماس بعد تمدید.',
+    sql: `SELECT HasDicountCanGetCredit, JustPaid,
+  MaxDynamicCredit, MaxGenerateCredit, MaxUsableCredit,
+  MaxCreditUsablePerDay, MinFacturePriceToCalc
+FROM SmartwifiCustomerClub.dbo.Brands WITH (NOLOCK)
+WHERE Id = @brandId;`,
+  },
+  {
     metricId: 'event_recent',
     featureId: 'event',
     title: 'روز از آخرین ایونت',
