@@ -10,6 +10,8 @@ import { ExportSheet } from '../components/ExportSheet'
 import { JalaliRangePicker } from '../components/JalaliRangePicker'
 import { ReportOptions } from '../components/ReportOptions'
 import { ReportSummaryView } from '../components/ReportSummaryView'
+import { SectionComparePanel } from '../components/SectionComparePanel'
+import { SectionPeriodBar } from '../components/SectionPeriodBar'
 import { SectionSkeleton } from '../components/SectionSkeleton'
 import { DidbanToast } from '../components/DidbanToast'
 import { SendStep } from '../components/SendStep'
@@ -21,8 +23,13 @@ import {
   isRangeValid,
   PERIOD_OPTIONS,
   periodLabel,
+  periodRange,
   type PeriodKey,
 } from '../data/periods'
+import {
+  isPeriodSensitive,
+  type SectionPeriodState,
+} from '../data/sectionPeriod'
 import type { BrandBranch, FeatureId, ReportSection } from '../data/types'
 import { exportReportAsPdf } from '../lib/exportReport'
 import {
@@ -42,6 +49,12 @@ import {
   fetchSection,
   type DiagLiveItem,
 } from '../lib/reportApi'
+import {
+  clearSectionSnapshots,
+  listSectionSnapshots,
+  removeSectionSnapshot,
+  saveSectionSnapshot,
+} from '../lib/sectionSnapshots'
 import { fillTemplate, postReportLog } from '../lib/configApi'
 import {
   buildCustomerMessage,
@@ -93,6 +106,11 @@ export function ReportPage() {
   const [diagLoading, setDiagLoading] = useState(false)
   const [diagError, setDiagError] = useState('')
   const [diagDone, setDiagDone] = useState<Set<number>>(() => new Set())
+  /** بازهٔ اختصاصی هر بخش؛ خالی = همان بازهٔ کل گزارش */
+  const [sectionPeriods, setSectionPeriods] = useState<
+    Partial<Record<FeatureId, SectionPeriodState>>
+  >({})
+  const [snapshotTick, setSnapshotTick] = useState(0)
 
   const type = loadReviewTypes().find((t) => t.id === typeId)
   const catalog = loadFeatures()
@@ -103,6 +121,24 @@ export function ReportPage() {
   const toDate = params.get('to') ?? ''
   const rangeText = periodLabel(period, fromDate, toDate)
   const reportDate = formatJalaliLong(todayJalali())
+  const globalPeriod: SectionPeriodState = {
+    period,
+    from: fromDate,
+    to: toDate,
+  }
+
+  const effectivePeriod = (id: FeatureId): SectionPeriodState =>
+    sectionPeriods[id] ?? globalPeriod
+
+  const resolvedBounds = (state: SectionPeriodState) => {
+    const range = periodRange(state.period, state.from, state.to)
+    if (!range) return { from: state.from, to: state.to, label: periodLabel(state.period, state.from, state.to) }
+    return {
+      from: serializeJalali(range.from),
+      to: serializeJalali(range.to),
+      label: periodLabel(state.period, state.from, state.to),
+    }
+  }
 
   const [brandDraft, setBrandDraft] = useState<BrandBranch | null>({
     brandId: 0,
@@ -250,49 +286,67 @@ export function ReportPage() {
       ?.scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'smooth' })
   }, [step])
 
-  // Load each feature independently (skeleton per box).
+  const loadOneSection = (
+    id: FeatureId,
+    range: SectionPeriodState,
+    signal?: AbortSignal,
+  ) => {
+    if (range.period === 'custom' && !isRangeValid(range.from, range.to)) {
+      setSectionState((prev) => ({
+        ...prev,
+        [id]: { status: 'error', message: 'بازهٔ این بخش نامعتبر است' },
+      }))
+      return
+    }
+    setSectionState((prev) => ({ ...prev, [id]: { status: 'loading' } }))
+    void fetchSection({
+      branchId,
+      feature: id,
+      period: range.period,
+      from: range.from,
+      to: range.to,
+      signal,
+    })
+      .then((section) => {
+        if (signal?.aborted) return
+        setSectionState((prev) => ({
+          ...prev,
+          [id]: { status: 'ready', section },
+        }))
+      })
+      .catch((e) => {
+        if (signal?.aborted) return
+        setSectionState((prev) => ({
+          ...prev,
+          [id]: {
+            status: 'error',
+            message:
+              e instanceof Error ? e.message : 'بارگذاری این بخش ناموفق بود',
+          },
+        }))
+      })
+  }
+
+  // Load each feature independently (بازهٔ همان بخش یا بازهٔ کل گزارش).
   useEffect(() => {
     if (!branchId || featureIds.length === 0) return
     if (period === 'custom' && !isRangeValid(fromDate, toDate)) return
 
     const ac = new AbortController()
-    setSectionState((prev) => {
-      const next: Partial<Record<FeatureId, LoadState>> = { ...prev }
-      for (const id of featureIds) next[id] = { status: 'loading' }
-      return next
-    })
-
     for (const id of featureIds) {
-      void fetchSection({
-        branchId,
-        feature: id,
-        period,
-        from: fromDate,
-        to: toDate,
-        signal: ac.signal,
-      })
-        .then((section) => {
-          if (ac.signal.aborted) return
-          setSectionState((prev) => ({
-            ...prev,
-            [id]: { status: 'ready', section },
-          }))
-        })
-        .catch((e) => {
-          if (ac.signal.aborted) return
-          setSectionState((prev) => ({
-            ...prev,
-            [id]: {
-              status: 'error',
-              message:
-                e instanceof Error ? e.message : 'بارگذاری این بخش ناموفق بود',
-            },
-          }))
-        })
+      loadOneSection(id, effectivePeriod(id), ac.signal)
     }
 
     return () => ac.abort()
-  }, [branchId, featureIds.join(','), period, fromDate, toDate])
+    // sectionPeriods در dependency جدا با کلید پایدار
+  }, [
+    branchId,
+    featureIds.join(','),
+    period,
+    fromDate,
+    toDate,
+    JSON.stringify(sectionPeriods),
+  ])
 
   // Live diag items
   useEffect(() => {
@@ -417,6 +471,7 @@ export function ReportPage() {
   }
 
   const changePeriod = (key: PeriodKey) => {
+    setSectionPeriods({})
     updateParams((q) => {
       q.set('period', key)
       if (key !== 'custom') {
@@ -427,11 +482,44 @@ export function ReportPage() {
   }
 
   const changeRange = (f: string, t: string) => {
+    setSectionPeriods({})
     updateParams((q) => {
       q.set('period', 'custom')
       q.set('from', f)
       q.set('to', t)
     })
+  }
+
+  const setFeaturePeriod = (id: FeatureId, next: SectionPeriodState) => {
+    setSectionPeriods((prev) => ({ ...prev, [id]: next }))
+  }
+
+  const resetFeaturePeriod = (id: FeatureId) => {
+    setSectionPeriods((prev) => {
+      const copy = { ...prev }
+      delete copy[id]
+      return copy
+    })
+  }
+
+  const saveFeatureSnapshot = (id: FeatureId) => {
+    const st = sectionState[id]
+    if (!st || st.status !== 'ready') {
+      flash('اول صبر کنید بخش لود شود')
+      return
+    }
+    const range = effectivePeriod(id)
+    const bounds = resolvedBounds(range)
+    saveSectionSnapshot({
+      branchId: Number(branchId),
+      featureId: id,
+      periodLabel: bounds.label,
+      from: bounds.from,
+      to: bounds.to,
+      section: st.section,
+    })
+    setSnapshotTick((n) => n + 1)
+    flash('ذخیره شد — می‌توانید بازه را عوض کنید و مقایسه کنید')
   }
 
   const setFeatures = (ids: FeatureId[]) => {
@@ -607,14 +695,54 @@ export function ReportPage() {
 
   const renderSectionBody = (featureId: FeatureId) => {
     const st = sectionState[featureId]
+    const range = effectivePeriod(featureId)
+    const bounds = resolvedBounds(range)
+    const isOverride = Boolean(sectionPeriods[featureId])
+    const snapshots =
+      snapshotTick >= 0
+        ? listSectionSnapshots(Number(branchId) || 0, featureId)
+        : []
+
+    const periodBar = (
+      <SectionPeriodBar
+        rangeLabel={bounds.label}
+        period={range.period}
+        from={range.from}
+        to={range.to}
+        periodSensitive={isPeriodSensitive(featureId)}
+        isOverride={isOverride}
+        saveDisabled={!st || st.status !== 'ready'}
+        onPeriodChange={(key) =>
+          setFeaturePeriod(featureId, {
+            period: key,
+            from: key === 'custom' ? range.from : '',
+            to: key === 'custom' ? range.to : '',
+          })
+        }
+        onCustomChange={(f, t) =>
+          setFeaturePeriod(featureId, { period: 'custom', from: f, to: t })
+        }
+        onResetToGlobal={() => resetFeaturePeriod(featureId)}
+        onSave={() => saveFeatureSnapshot(featureId)}
+      />
+    )
+
     if (!st || st.status === 'loading') {
-      return <SectionSkeleton cards={4} />
+      return (
+        <>
+          {periodBar}
+          <SectionSkeleton cards={4} />
+        </>
+      )
     }
     if (st.status === 'error') {
       return (
-        <div className={rp.hintBad} style={{ marginTop: 8 }}>
-          {st.message}
-        </div>
+        <>
+          {periodBar}
+          <div className={rp.hintBad} style={{ marginTop: 8 }}>
+            {st.message}
+          </div>
+        </>
       )
     }
     const section = st.section
@@ -633,10 +761,13 @@ export function ReportPage() {
               بخش {toFaDigits(sectionOrdinal)} از{' '}
               {toFaDigits(sectionSteps.length)}
               {score > 0 ? ` · امتیاز ${toFaDigits(score)}` : ''}
+              {` · ${bounds.label}`}
             </div>
           </div>
           <span className={tonePillClass(tone)}>{TONE_TEXT[tone]}</span>
         </div>
+
+        {periodBar}
 
         <div className={rp.metricGrid}>
           {section.metrics.map((m) => (
@@ -691,6 +822,19 @@ export function ReportPage() {
             })}
           </ul>
         ) : null}
+
+        <SectionComparePanel
+          current={section}
+          snapshots={snapshots}
+          onRemove={(id) => {
+            removeSectionSnapshot(id)
+            setSnapshotTick((n) => n + 1)
+          }}
+          onClear={() => {
+            clearSectionSnapshots(Number(branchId) || 0, featureId)
+            setSnapshotTick((n) => n + 1)
+          }}
+        />
       </>
     )
   }
