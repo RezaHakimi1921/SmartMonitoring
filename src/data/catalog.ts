@@ -1,4 +1,4 @@
-import { DEFAULT_DIAG_IDS } from './diagCatalog'
+import { CLUB_BRAND_DIAG_IDS, DEFAULT_DIAG_IDS } from './diagCatalog'
 import type { Feature, FeatureCategoryId, ReviewType } from './types'
 
 export const FEATURE_CATEGORIES: {
@@ -186,7 +186,16 @@ export const DEFAULT_REVIEW_TYPES: ReviewType[] = [
       connection: 'defaultOn',
       complaints: 'defaultOn',
     },
-    diagDefaults: [...DEFAULT_DIAG_IDS, 9, 10, 19, 20, 30, 33],
+    diagDefaults: [
+      ...DEFAULT_DIAG_IDS,
+      9,
+      10,
+      19,
+      20,
+      30,
+      33,
+      ...CLUB_BRAND_DIAG_IDS,
+    ],
   },
   {
     id: 'fourth',

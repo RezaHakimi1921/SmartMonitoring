@@ -1188,37 +1188,160 @@ export async function loadSection(
   }
 }
 
+const CLUB_BRAND_DIAG_META: {
+  id: number
+  title: string
+  field:
+    | 'HasDicountCanGetCredit'
+    | 'JustPaid'
+    | 'MaxDynamicCredit'
+    | 'MaxGenerateCredit'
+    | 'MaxUsableCredit'
+    | 'MaxCreditUsablePerDay'
+    | 'MinFacturePriceToCalc'
+  kind: 'bool' | 'money'
+}[] = [
+  {
+    id: 901,
+    title: 'اعتبار روی فاکتور تخفیف‌دار',
+    field: 'HasDicountCanGetCredit',
+    kind: 'bool',
+  },
+  { id: 902, title: 'فقط فاکتور تسویه‌شده', field: 'JustPaid', kind: 'bool' },
+  {
+    id: 903,
+    title: 'سقف اعتبار پویا (مشتری)',
+    field: 'MaxDynamicCredit',
+    kind: 'money',
+  },
+  {
+    id: 904,
+    title: 'سقف تولید اعتبار',
+    field: 'MaxGenerateCredit',
+    kind: 'money',
+  },
+  {
+    id: 905,
+    title: 'سقف مصرف اعتبار',
+    field: 'MaxUsableCredit',
+    kind: 'money',
+  },
+  {
+    id: 906,
+    title: 'سقف مصرف روزانه',
+    field: 'MaxCreditUsablePerDay',
+    kind: 'money',
+  },
+  {
+    id: 907,
+    title: 'حداقل مبلغ فاکتور برای محاسبه',
+    field: 'MinFacturePriceToCalc',
+    kind: 'money',
+  },
+]
+
+async function loadClubBrandDiags(
+  ctx: BranchCtx,
+  types: number[],
+): Promise<{ id: number; title: string; value: string; active: boolean }[]> {
+  const wanted = CLUB_BRAND_DIAG_META.filter((m) => types.includes(m.id))
+  if (!wanted.length) return []
+  const rows = await query<Record<string, unknown>>(
+    `SELECT TOP 1
+      HasDicountCanGetCredit, JustPaid,
+      MaxDynamicCredit, MaxGenerateCredit, MaxUsableCredit,
+      MaxCreditUsablePerDay, MinFacturePriceToCalc
+     FROM SmartwifiCustomerClub.dbo.Brands WITH (NOLOCK)
+     WHERE Id = @brandId`,
+    { brandId: ctx.brandId },
+  ).catch(() => [])
+  const b = rows[0]
+  if (!b) {
+    return wanted.map((m) => ({
+      id: m.id,
+      title: m.title,
+      value: 'تنظیمات برند خوانده نشد — دستی در پنل باشگاه چک کنید',
+      active: true,
+    }))
+  }
+  return wanted.map((m) => {
+    const raw = b[m.field]
+    if (m.kind === 'bool') {
+      const on = raw === true || raw === 1 || raw === '1'
+      return {
+        id: m.id,
+        title: m.title,
+        value: `وضعیت فعلی: ${on ? 'بله' : 'خیر'} — با انتظار مشتری/قرارداد چک کنید`,
+        active: true,
+      }
+    }
+    const n = Number(raw ?? 0)
+    const label =
+      !Number.isFinite(n) || n <= 0 ? 'بدون سقف / صفر' : faMoneyRial(n)
+    return {
+      id: m.id,
+      title: m.title,
+      value: `وضعیت فعلی: ${label} — با سیاست اعتبار برند تطبیق دهید`,
+      active: true,
+    }
+  })
+}
+
 export async function loadDiag(
   ctx: BranchCtx,
   types: number[],
 ): Promise<{ id: number; title: string; value: string; active: boolean }[]> {
+  const dwTypes = types.filter((t) => t < 900)
+  const clubDiags = await loadClubBrandDiags(ctx, types)
+  if (dwTypes.length === 0 && types.length > 0) {
+    return clubDiags
+  }
   const typeFilter =
-    types.length > 0
-      ? `AND d.DiagType IN (${types.map((_, i) => `@t${i}`).join(',')})`
+    dwTypes.length > 0
+      ? `AND d.DiagType IN (${dwTypes.map((_, i) => `@t${i}`).join(',')})`
       : ''
   const params: Record<string, unknown> = {
     branchId: ctx.branchId,
     sw: ctx.smartwifiBranchId,
   }
-  types.forEach((t, i) => {
+  dwTypes.forEach((t, i) => {
     params[`t${i}`] = t
   })
-  const rows = await query<{
-    DiagType: number
-    title: string
-    Value: string
-    IsDiage: boolean
-  }>(
-    `SELECT d.DiagType, RTRIM(t.Fa_TypeName) AS title, d.Value, d.IsDiage
-     FROM SmartProjectDW.dbo.DiagReports d WITH (NOLOCK)
-     LEFT JOIN SmartProjectDW.dbo.DiagType t ON t.TypeID = d.DiagType
-     WHERE d.Smartwifibranchid IN (@branchId, @sw)
-       AND ISNULL(d.IsDeleted,0)=0
-       AND d.IsDiage = 1
-       ${typeFilter}
-     ORDER BY d.DateTime DESC`,
-    params,
-  )
+  const rows =
+    dwTypes.length === 0 && types.length === 0
+      ? await query<{
+          DiagType: number
+          title: string
+          Value: string
+          IsDiage: boolean
+        }>(
+          `SELECT d.DiagType, RTRIM(t.Fa_TypeName) AS title, d.Value, d.IsDiage
+           FROM SmartProjectDW.dbo.DiagReports d WITH (NOLOCK)
+           LEFT JOIN SmartProjectDW.dbo.DiagType t ON t.TypeID = d.DiagType
+           WHERE d.Smartwifibranchid IN (@branchId, @sw)
+             AND ISNULL(d.IsDeleted,0)=0
+             AND d.IsDiage = 1
+           ORDER BY d.DateTime DESC`,
+          params,
+        )
+      : dwTypes.length > 0
+        ? await query<{
+            DiagType: number
+            title: string
+            Value: string
+            IsDiage: boolean
+          }>(
+            `SELECT d.DiagType, RTRIM(t.Fa_TypeName) AS title, d.Value, d.IsDiage
+             FROM SmartProjectDW.dbo.DiagReports d WITH (NOLOCK)
+             LEFT JOIN SmartProjectDW.dbo.DiagType t ON t.TypeID = d.DiagType
+             WHERE d.Smartwifibranchid IN (@branchId, @sw)
+               AND ISNULL(d.IsDeleted,0)=0
+               AND d.IsDiage = 1
+               ${typeFilter}
+             ORDER BY d.DateTime DESC`,
+            params,
+          )
+        : []
   const seen = new Set<number>()
   const out: { id: number; title: string; value: string; active: boolean }[] =
     []
@@ -1231,6 +1354,11 @@ export async function loadDiag(
       value: r.Value,
       active: !!r.IsDiage,
     })
+  }
+  // چک‌های Brands بعد از DiagReports تا در لیست پیگیری دیده شوند
+  for (const c of clubDiags) {
+    if (seen.has(c.id)) continue
+    out.push(c)
   }
   return out
 }

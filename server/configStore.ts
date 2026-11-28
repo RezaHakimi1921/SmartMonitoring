@@ -100,6 +100,8 @@ const DATA_DIR = path.resolve(process.cwd(), 'data')
 const CONFIG_PATH = path.join(DATA_DIR, 'monitoring-config.json')
 
 const DEFAULT_DIAG = [1, 2, 3, 4, 5, 6, 7, 8]
+/** هم‌تراز diagCatalog.CLUB_BRAND_DIAG_IDS — چک تنظیمات برند در تماس بعد تمدید */
+const CLUB_BRAND_DIAG = [901, 902, 903, 904, 905, 906, 907]
 
 export function defaultMetricRules(): MetricRule[] {
   return [
@@ -319,7 +321,16 @@ export function defaultConfig(): MonitoringConfig {
           connection: 'defaultOn',
           complaints: 'defaultOn',
         },
-        diagDefaults: [...DEFAULT_DIAG, 9, 10, 19, 20, 30, 33],
+        diagDefaults: [
+          ...DEFAULT_DIAG,
+          9,
+          10,
+          19,
+          20,
+          30,
+          33,
+          ...CLUB_BRAND_DIAG,
+        ],
       },
       {
         id: 'fourth',
