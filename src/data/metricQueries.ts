@@ -151,15 +151,14 @@ WHERE Branchid = @sw
     featureId: 'panelCharge',
     title: 'روز بدون شارژ',
     shouldUsePowerBI: true,
-    source: 'SmartPowerBI.dbo.V_BI_BranchSmsCharge',
+    source: 'SmartProjectDW.dbo.Fact_Branch',
     note:
-      'منبع درست Insight: SUM(CountDayWithoutCharge) ماهانه. قبلاً اشتباه از Fact_Branch.DW خوانده می‌شد.',
-    sql: `SELECT
-  SUM(ISNULL(CountDayWithoutCharge,0)) AS NegChargeDays,
-  COUNT(*) AS MonthRows
-FROM SmartPowerBI.dbo.V_BI_BranchSmsCharge WITH (NOLOCK)
-WHERE BranchID = @sw
-  AND TRY_CAST(YearMonth AS int) BETWEEN @fromYm AND @toYm;`,
+      'Insight: تعداد روز با SmsChargeCount < 0 روی DateKey دقیق بازه. SUM ماهانهٔ V_BI ماه ناقص را کامل می‌شمارد.',
+    sql: `SELECT COUNT(*) AS NegChargeDays
+FROM SmartProjectDW.dbo.Fact_Branch WITH (NOLOCK)
+WHERE BranchKey IN (@sw, @branchId)
+  AND DateKey BETWEEN @fromKey AND @toKey
+  AND SmsChargeCount < 0;`,
   },
   {
     metricId: 'disconnectDays',
@@ -233,13 +232,13 @@ ORDER BY Id DESC;`,
   {
     metricId: 'smartBlock_count',
     featureId: 'smartBlock',
-    title: 'لیست بلاک فعال',
+    title: 'اسمارت‌بلاک فعال',
     shouldUsePowerBI: false,
-    source: 'SmartwifiCustomerClub.dbo.BlockedNumbers',
-    note: 'لیست بلاک کلاب — منبع PowerBI نیست.',
+    source: 'SmartwifiCustomerClub.dbo.SmartBlockCustomerLogs',
+    note: 'همان Insight — لاگ اسمارت‌بلاک فعال؛ BlockedNumbers منبع اشتباه بود.',
     sql: `SELECT COUNT(*) AS cnt
-FROM SmartwifiCustomerClub.dbo.BlockedNumbers WITH (NOLOCK)
-WHERE BrandId = @brandId;`,
+FROM SmartwifiCustomerClub.dbo.SmartBlockCustomerLogs WITH (NOLOCK)
+WHERE BrandId = @brandId AND ISNULL(Archived,0) = 0;`,
   },
 ]
 

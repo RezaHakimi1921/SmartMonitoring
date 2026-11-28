@@ -68,7 +68,12 @@ export type FeedbackItem = {
   activity: FeedbackActivity[]
 }
 
-type StoreFile = { items: FeedbackItem[]; version: number }
+type StoreFile = {
+  items: FeedbackItem[]
+  version: number
+  /** شمارندهٔ IDENTITY برای id عددی متوالی (FB-1، FB-2، …) */
+  nextId: number
+}
 
 const DATA_DIR = path.resolve(process.cwd(), 'data')
 const STORE_PATH = path.join(DATA_DIR, 'feedback.json')
@@ -78,7 +83,55 @@ const MAX_ACTIVITY = 80
 const MAX_COMMENTS = 200
 const MAX_IMAGES = 8
 const MAX_IMAGE_BYTES = 2.5 * 1024 * 1024
-const STORE_VERSION = 3
+const STORE_VERSION = 4
+
+function isNumericId(id: string) {
+  return /^\d+$/.test(String(id || '').trim())
+}
+
+/** بیشترین id عددی موجود + ۱؛ برای مهاجرت از UUID */
+function computeNextId(items: FeedbackItem[]): number {
+  let max = 0
+  for (const it of items) {
+    if (!isNumericId(it.id)) continue
+    const n = Number(it.id)
+    if (Number.isFinite(n) && n > max) max = n
+  }
+  return max + 1
+}
+
+/** UUIDهای قدیمی را به ۱،۲،۳… مرتب‌شده بر اساس createdAt تبدیل می‌کند */
+function migrateIdsToIdentity(store: StoreFile): boolean {
+  const needs = store.items.some((i) => !isNumericId(i.id))
+  if (!needs) {
+    if (!store.nextId || store.nextId < 1) {
+      store.nextId = computeNextId(store.items)
+      return true
+    }
+    return false
+  }
+  const ordered = [...store.items].sort(
+    (a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt),
+  )
+  const maxExisting =
+    computeNextId(ordered.filter((i) => isNumericId(i.id))) - 1
+  let seq = Math.max(1, maxExisting + 1)
+  const idMap = new Map<string, string>()
+  for (const it of ordered) {
+    if (isNumericId(it.id)) {
+      idMap.set(it.id, it.id)
+    } else {
+      idMap.set(it.id, String(seq))
+      seq += 1
+    }
+  }
+  store.items = store.items.map((it) => ({
+    ...it,
+    id: idMap.get(it.id) || it.id,
+  }))
+  store.nextId = Math.max(seq, computeNextId(store.items))
+  return true
+}
 
 const KIND_SET = new Set<FeedbackKind>(['bug', 'improvement', 'change'])
 const STATUS_SET = new Set<FeedbackStatus>([
@@ -103,7 +156,11 @@ function ensureDirs() {
 function ensureFile(): StoreFile {
   ensureDirs()
   if (!fs.existsSync(STORE_PATH)) {
-    const initial: StoreFile = { items: [], version: STORE_VERSION }
+    const initial: StoreFile = {
+      items: [],
+      version: STORE_VERSION,
+      nextId: 1,
+    }
     fs.writeFileSync(STORE_PATH, JSON.stringify(initial, null, 2), 'utf8')
     return initial
   }
@@ -112,9 +169,15 @@ function ensureFile(): StoreFile {
     const items = Array.isArray(raw.items)
       ? (raw.items.map(normalizeItem).filter(Boolean) as FeedbackItem[])
       : []
-    return { items, version: STORE_VERSION }
+    const store: StoreFile = {
+      items,
+      version: STORE_VERSION,
+      nextId: Number(raw.nextId) > 0 ? Number(raw.nextId) : 1,
+    }
+    if (migrateIdsToIdentity(store)) save(store)
+    return store
   } catch {
-    return { items: [], version: STORE_VERSION }
+    return { items: [], version: STORE_VERSION, nextId: 1 }
   }
 }
 
@@ -123,12 +186,25 @@ function save(store: StoreFile) {
   fs.writeFileSync(
     STORE_PATH,
     JSON.stringify(
-      { version: STORE_VERSION, items: store.items.slice(0, MAX) },
+      {
+        version: STORE_VERSION,
+        nextId: store.nextId || computeNextId(store.items),
+        items: store.items.slice(0, MAX),
+      },
       null,
       2,
     ),
     'utf8',
   )
+}
+
+function allocateId(store: StoreFile): string {
+  const next = Math.max(
+    Number(store.nextId) || 1,
+    computeNextId(store.items),
+  )
+  store.nextId = next + 1
+  return String(next)
 }
 
 function normalizeImages(raw: unknown): FeedbackImage[] {
@@ -368,8 +444,9 @@ export function createFeedback(input: {
     (metricId === FEEDBACK_METRIC_GENERAL ? 'عمومی / بدون شاخص' : metricId)
   const images = saveFeedbackImagesFromDataUrls(input.imageDataUrls)
   const now = new Date().toISOString()
+  const store = ensureFile()
   const item: FeedbackItem = {
-    id: randomUUID(),
+    id: allocateId(store),
     userId: input.userId,
     username: input.username,
     displayName: input.displayName,
@@ -400,7 +477,6 @@ export function createFeedback(input: {
       },
     ],
   }
-  const store = ensureFile()
   store.items = [item, ...store.items]
   save(store)
   return item

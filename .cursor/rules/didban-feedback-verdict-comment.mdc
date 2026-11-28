@@ -1,0 +1,16 @@
+---
+description: بعد از بررسی باگ صندوق پیشنهادات دیدبان حتماً روی همان FB کامنت بزن
+globs:
+  - Small Projects/Monitoring/**/*
+  - **/feedback*
+alwaysApply: false
+---
+
+# کامنت روی باگ دیدبان (الزامی)
+
+وقتی باگ/پیشنهاد `FB-*` یا مسیر `/feedback` را بررسی/فیکس می‌کنی:
+
+1. Skill: `didban-feedback-verdict-comment` را بخوان و اجرا کن.
+2. قبل از Done نوبت، **کامنت public** روی همان مورد در صندوق ثبت کن (چتalone کافی نیست).
+3. در صورت فیکس کامل: status → `done`؛ جزئیات فنی در کامنت `admin`.
+4. اگر ثبت ممکن نبود: در چت `SKIPPED` بگو و متن کامنت را بده.

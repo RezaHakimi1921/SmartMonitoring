@@ -75,9 +75,14 @@ export function feedbackImageUrl(imageId: string) {
   return apiUrl(`api/feedback/files/${encodeURIComponent(imageId)}`)
 }
 
-/** کلید کوتاه شبیه Jira برای نمایش */
+/** کلید نمایش: FB-۱، FB-۲، … (IDENTITY عددی). UUID قدیمی → FB-XXXXXX */
 export function feedbackKey(id: string) {
-  const short = id.replace(/-/g, '').slice(0, 6).toUpperCase()
+  const raw = String(id || '').trim()
+  if (/^\d+$/.test(raw)) {
+    const fa = raw.replace(/\d/g, (d) => '۰۱۲۳۴۵۶۷۸۹'[Number(d)]!)
+    return `FB-${fa}`
+  }
+  const short = raw.replace(/-/g, '').slice(0, 6).toUpperCase()
   return `FB-${short}`
 }
 

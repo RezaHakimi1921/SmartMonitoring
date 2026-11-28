@@ -142,8 +142,8 @@ const num = (v: unknown) => Number(v ?? 0) || 0
 /**
  * مبنای گزارش‌های عملکردی = SmartPowerBI (همان منبع Insight):
  * Fact_Subscription / Fact_SalesSummary / Fact_SatisfactionSummary /
- * BI_BranchLostCustomers / BI_BranchCredit / V_BI_BranchSmsCharge
- * قطع ارتباط همچنان از Fact_Branch (DW) — معادل PowerBI ندارد.
+ * BI_BranchLostCustomers / BI_BranchCredit
+ * روز بدون شارژ / قطع ارتباط از Fact_Branch با DateKey دقیق (نه SUM ماهانهٔ V_BI)
  */
 async function loadLiveMetrics(
   ctx: BranchCtx,
@@ -257,14 +257,15 @@ async function loadLiveMetrics(
            AND TRY_CAST(YearMonth AS int) BETWEEN @fromYm AND @toYm`,
         { sw, fromYm, toYm },
       ),
-      // Insight KPI: روز بدون شارژ پیامک از PowerBI (نه Fact_Branch.DW)
+      // Insight KPI: روز بدون شارژ = تعداد روز با SmsChargeCount < 0 روی بازهٔ دقیق DateKey
+      // (نه SUM ماهانهٔ V_BI که ماه‌های ناقص را کامل می‌شمارد → اختلاف مثل ۷۲ در برابر ۴۲)
       query<{ NegChargeDays: number | null }>(
-        `SELECT
-          SUM(ISNULL(CountDayWithoutCharge,0)) AS NegChargeDays
-         FROM SmartPowerBI.dbo.V_BI_BranchSmsCharge WITH (NOLOCK)
-         WHERE BranchID = @sw
-           AND TRY_CAST(YearMonth AS int) BETWEEN @fromYm AND @toYm`,
-        { sw, fromYm, toYm },
+        `SELECT COUNT(*) AS NegChargeDays
+         FROM SmartProjectDW.dbo.Fact_Branch WITH (NOLOCK)
+         WHERE BranchKey IN (@sw, @branchId)
+           AND DateKey BETWEEN @fromKey AND @toKey
+           AND SmsChargeCount < 0`,
+        { sw, branchId, fromKey, toKey },
       ).catch(() => [{ NegChargeDays: 0 }]),
       query<{
         Customers: number | null
@@ -807,23 +808,41 @@ async function groups(ctx: BranchCtx): Promise<ReportSection> {
 }
 
 async function smartBlock(ctx: BranchCtx): Promise<ReportSection> {
-  const rows = await query<{ cnt: number }>(
-    `SELECT COUNT(*) AS cnt
-     FROM SmartwifiCustomerClub.dbo.BlockedNumbers WITH (NOLOCK)
-     WHERE BrandId = @brandId`,
-    { brandId: ctx.brandId },
-  )
-  const cnt = Number(rows[0]?.cnt ?? 0)
+  // Insight از SmartBlockCustomerLogs / BI_BrandSmartBlock می‌خواند — نه BlockedNumbers
+  const [totalRows, byType] = await Promise.all([
+    query<{ cnt: number }>(
+      `SELECT COUNT(*) AS cnt
+       FROM SmartwifiCustomerClub.dbo.SmartBlockCustomerLogs WITH (NOLOCK)
+       WHERE BrandId = @brandId AND ISNULL(Archived,0) = 0`,
+      { brandId: ctx.brandId },
+    ),
+    query<{ Name: string; cnt: number }>(
+      `SELECT t.Name, COUNT(*) AS cnt
+       FROM SmartwifiCustomerClub.dbo.SmartBlockCustomerLogs l WITH (NOLOCK)
+       INNER JOIN SmartwifiCustomerClub.dbo.SmartBlockTypes t WITH (NOLOCK)
+         ON t.Id = l.SmartBlockTypeId
+       WHERE l.BrandId = @brandId AND ISNULL(l.Archived,0) = 0
+       GROUP BY t.Name
+       ORDER BY COUNT(*) DESC`,
+      { brandId: ctx.brandId },
+    ),
+  ])
+  const cnt = Number(totalRows[0]?.cnt ?? 0)
   return {
     featureId: 'smartBlock',
     title: TITLES.smartBlock,
     metrics: [
       {
-        label: 'تعداد افراد بلاک',
+        label: 'تعداد اسمارت‌بلاک فعال',
         value: `${faInt(cnt)} نفر`,
-        tone: cnt > 500 ? 'warn' : 'info',
+        tone: cnt > 500 ? 'warn' : cnt > 0 ? 'warn' : 'info',
+        note: 'همان منبع Insight — لاگ اسمارت‌بلاک فعال (غیرآرشیو)',
       },
     ],
+    rows: byType.slice(0, 8).map((r) => ({
+      label: r.Name,
+      value: `${faInt(r.cnt)} نفر`,
+    })),
   }
 }
 
