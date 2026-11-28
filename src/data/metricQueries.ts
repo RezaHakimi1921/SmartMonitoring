@@ -232,11 +232,14 @@ ORDER BY Id DESC;`,
   {
     metricId: 'smartBlock_count',
     featureId: 'smartBlock',
-    title: 'اسمارت‌بلاک فعال',
+    title: 'مسدود / مشکوک اسمارت‌بلاک',
     shouldUsePowerBI: false,
     source: 'SmartwifiCustomerClub.dbo.SmartBlockCustomerLogs',
-    note: 'همان Insight — لاگ اسمارت‌بلاک فعال؛ BlockedNumbers منبع اشتباه بود.',
-    sql: `SELECT COUNT(*) AS cnt
+    note:
+      'همان BrandPanel: مسدود=type>=4 و Trusted=0؛ مشکوک=type<4؛ Archived=0. جمع همهٔ لاگ‌ها غلط است.',
+    sql: `SELECT
+  SUM(CASE WHEN SmartBlockTypeId >= 4 AND ISNULL(Trusted,0)=0 THEN 1 ELSE 0 END) AS blocked,
+  SUM(CASE WHEN SmartBlockTypeId < 4 THEN 1 ELSE 0 END) AS suspicious
 FROM SmartwifiCustomerClub.dbo.SmartBlockCustomerLogs WITH (NOLOCK)
 WHERE BrandId = @brandId AND ISNULL(Archived,0) = 0;`,
   },

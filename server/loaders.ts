@@ -808,39 +808,73 @@ async function groups(ctx: BranchCtx): Promise<ReportSection> {
 }
 
 async function smartBlock(ctx: BranchCtx): Promise<ReportSection> {
-  // Insight از SmartBlockCustomerLogs / BI_BrandSmartBlock می‌خواند — نه BlockedNumbers
-  const [totalRows, byType] = await Promise.all([
-    query<{ cnt: number }>(
-      `SELECT COUNT(*) AS cnt
+  // BrandPanel/SmartBlock فیلترها (USP_GetSmartBlockedList):
+  // مسدود شده = typeId>=4 و Trusted=0 · مشکوک = typeId<4 · رفع مسدودی = typeId>=4 و Trusted=1
+  // شمارش همهٔ لاگ‌های Archived=0 غلط است (مثلاً کافه داژو ۲۵۹ به‌جای ۰ مسدود).
+  const [counts, byType] = await Promise.all([
+    query<{
+      blocked: number
+      suspicious: number
+      unblocked: number
+    }>(
+      `SELECT
+        SUM(CASE WHEN SmartBlockTypeId >= 4 AND ISNULL(Trusted,0)=0 THEN 1 ELSE 0 END) AS blocked,
+        SUM(CASE WHEN SmartBlockTypeId < 4 THEN 1 ELSE 0 END) AS suspicious,
+        SUM(CASE WHEN SmartBlockTypeId >= 4 AND ISNULL(Trusted,0)=1 THEN 1 ELSE 0 END) AS unblocked
        FROM SmartwifiCustomerClub.dbo.SmartBlockCustomerLogs WITH (NOLOCK)
        WHERE BrandId = @brandId AND ISNULL(Archived,0) = 0`,
       { brandId: ctx.brandId },
     ),
-    query<{ Name: string; cnt: number }>(
-      `SELECT t.Name, COUNT(*) AS cnt
+    query<{ Name: string; cnt: number; kind: string }>(
+      `SELECT
+        t.Name,
+        COUNT(*) AS cnt,
+        CASE
+          WHEN t.Id >= 4 AND ISNULL(l.Trusted,0)=0 THEN N'مسدود'
+          WHEN t.Id < 4 THEN N'مشکوک'
+          ELSE N'رفع‌مسدودی'
+        END AS kind
        FROM SmartwifiCustomerClub.dbo.SmartBlockCustomerLogs l WITH (NOLOCK)
        INNER JOIN SmartwifiCustomerClub.dbo.SmartBlockTypes t WITH (NOLOCK)
          ON t.Id = l.SmartBlockTypeId
        WHERE l.BrandId = @brandId AND ISNULL(l.Archived,0) = 0
-       GROUP BY t.Name
+       GROUP BY t.Name, t.Id, CASE
+          WHEN t.Id >= 4 AND ISNULL(l.Trusted,0)=0 THEN N'مسدود'
+          WHEN t.Id < 4 THEN N'مشکوک'
+          ELSE N'رفع‌مسدودی'
+        END
        ORDER BY COUNT(*) DESC`,
       { brandId: ctx.brandId },
     ),
   ])
-  const cnt = Number(totalRows[0]?.cnt ?? 0)
+  const blocked = Number(counts[0]?.blocked ?? 0)
+  const suspicious = Number(counts[0]?.suspicious ?? 0)
+  const unblocked = Number(counts[0]?.unblocked ?? 0)
   return {
     featureId: 'smartBlock',
     title: TITLES.smartBlock,
     metrics: [
       {
-        label: 'تعداد اسمارت‌بلاک فعال',
-        value: `${faInt(cnt)} نفر`,
-        tone: cnt > 500 ? 'warn' : cnt > 0 ? 'warn' : 'info',
-        note: 'همان منبع Insight — لاگ اسمارت‌بلاک فعال (غیرآرشیو)',
+        label: 'مسدود شده (فعال)',
+        value: `${faInt(blocked)} نفر`,
+        tone: blocked > 0 ? 'bad' : 'ok',
+        note: 'همان فیلتر پنل باشگاه: نوع مسدود و هنوز رفع‌نشده',
+      },
+      {
+        label: 'مشکوک (فعال)',
+        value: `${faInt(suspicious)} نفر`,
+        tone: suspicious > 50 ? 'warn' : 'info',
+        note: 'فیلتر مشکوک‌ها در پنل اسمارت‌بلاک',
+      },
+      {
+        label: 'رفع مسدودی',
+        value: `${faInt(unblocked)} نفر`,
+        tone: 'info',
+        note: 'قبلاً مسدود بوده و مورد اطمینان شده',
       },
     ],
-    rows: byType.slice(0, 8).map((r) => ({
-      label: r.Name,
+    rows: byType.slice(0, 10).map((r) => ({
+      label: `${r.kind} · ${r.Name}`,
       value: `${faInt(r.cnt)} نفر`,
     })),
   }
