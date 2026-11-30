@@ -304,20 +304,33 @@ async function loadLiveMetrics(
       ),
     ])
 
-  // جریان ماهانهٔ ازدست‌رفته در بازه (جدا از TOP 1 آخرین ماه).
-  // CustomerLost در BI موجودی تجمعی/سراسری است — SUM آن نرخ را هزاران درصد می‌کند.
-  // عدد درست بازه = SUM(LostThisMonth).
+  // LostThisMonth عدد کامل همان ماه شمسی است، نه جریان روزانه.
+  // SUM روی ماه‌های لبه‌ای ناقص (مثل «۱ ماه اخیر» که دو YearMonth را لمس می‌کند)
+  // اشتباه است — نمونه بیرونبر: ۱۴۰۵۰۸+۱۴۰۵۰۹ = ۲۱۷۰ در برابر ماه‌آخر ۱۱۶۱.
+  // فقط ماه‌هایی که از روز ۱ تا آخر ماه داخل بازه هستند جمع می‌شوند؛
+  // اگر هیچ ماه کاملی نبود (پنجرهٔ غلتان) → همان LostThisMonth آخرین ماه بازه.
   const lostRange = await query<{
     LostSum: number | null
     NewSum: number | null
+    FullMonthCount: number | null
   }>(
     `SELECT
       SUM(ISNULL(LostThisMonth,0)) AS LostSum,
-      SUM(ISNULL(newCustomers,0)) AS NewSum
+      SUM(ISNULL(newCustomers,0)) AS NewSum,
+      COUNT(*) AS FullMonthCount
      FROM SmartPowerBI.dbo.BI_BranchLostCustomers WITH (NOLOCK)
      WHERE Branchid = @sw
-       AND TRY_CAST(YearMonth AS int) BETWEEN @fromYm AND @toYm`,
-    { sw, fromYm, toYm },
+       AND TRY_CAST(YearMonth AS int) BETWEEN @fromYm AND @toYm
+       AND (TRY_CAST(YearMonth AS int) * 100 + 1) >= @fromKey
+       AND (
+         TRY_CAST(YearMonth AS int) * 100
+         + CASE
+             WHEN TRY_CAST(YearMonth AS int) % 100 BETWEEN 1 AND 6 THEN 31
+             WHEN TRY_CAST(YearMonth AS int) % 100 BETWEEN 7 AND 11 THEN 30
+             ELSE 29
+           END
+       ) <= @toKey`,
+    { sw, fromYm, toYm, fromKey, toKey },
   )
 
   const memberCount = num(subBi[0]?.memberCount)
@@ -337,16 +350,17 @@ async function loadLiveMetrics(
 
   const lostLatest = lostBi[0]
   const customersYear = num(lostLatest?.CustomerInLastYear)
-  const lostFromRange = lostRange[0]?.LostSum
+  const fullMonthCount = num(lostRange[0]?.FullMonthCount)
   const lostCustomers =
-    lostFromRange != null
-      ? num(lostFromRange)
+    fullMonthCount > 0
+      ? num(lostRange[0]?.LostSum)
       : num(lostLatest?.LostThisMonth)
   const lostThisMonth = num(lostLatest?.LostThisMonth)
   const activeMonth = num(lostLatest?.CustomerThinMonth)
-  const newFromRange = lostRange[0]?.NewSum
   const newFromLost =
-    newFromRange != null ? num(newFromRange) : num(lostLatest?.newCustomers)
+    fullMonthCount > 0
+      ? num(lostRange[0]?.NewSum)
+      : num(lostLatest?.newCustomers)
 
   const ops = opsDw[0]
   const credit = creditBi[0]
@@ -808,9 +822,10 @@ async function groups(ctx: BranchCtx): Promise<ReportSection> {
 }
 
 async function smartBlock(ctx: BranchCtx): Promise<ReportSection> {
-  // BrandPanel/SmartBlock فیلترها (USP_GetSmartBlockedList):
-  // مسدود شده = typeId>=4 و Trusted=0 · مشکوک = typeId<4 · رفع مسدودی = typeId>=4 و Trusted=1
-  // شمارش همهٔ لاگ‌های Archived=0 غلط است (مثلاً کافه داژو ۲۵۹ به‌جای ۰ مسدود).
+  // BrandPanel/SmartBlock (USP_GetSmartBlockedList):
+  // مسدود = typeId>=4 و Trusted=0 · مشکوک = typeId<4 · رفع = typeId>=4 و Trusted=1
+  // مهم: پنل با BranchId عضویت (CustomerClub.BranchId) فیلتر می‌کند؛ فقط BrandId کل برند را می‌دهد
+  // (مثلاً تالار یزد BrandId=66 → ۱۴۱، شعبه بیرونبر BranchId=8352 → ۸).
   const [counts, byType] = await Promise.all([
     query<{
       blocked: number
@@ -818,12 +833,16 @@ async function smartBlock(ctx: BranchCtx): Promise<ReportSection> {
       unblocked: number
     }>(
       `SELECT
-        SUM(CASE WHEN SmartBlockTypeId >= 4 AND ISNULL(Trusted,0)=0 THEN 1 ELSE 0 END) AS blocked,
-        SUM(CASE WHEN SmartBlockTypeId < 4 THEN 1 ELSE 0 END) AS suspicious,
-        SUM(CASE WHEN SmartBlockTypeId >= 4 AND ISNULL(Trusted,0)=1 THEN 1 ELSE 0 END) AS unblocked
-       FROM SmartwifiCustomerClub.dbo.SmartBlockCustomerLogs WITH (NOLOCK)
-       WHERE BrandId = @brandId AND ISNULL(Archived,0) = 0`,
-      { brandId: ctx.brandId },
+        SUM(CASE WHEN l.SmartBlockTypeId >= 4 AND ISNULL(l.Trusted,0)=0 THEN 1 ELSE 0 END) AS blocked,
+        SUM(CASE WHEN l.SmartBlockTypeId < 4 THEN 1 ELSE 0 END) AS suspicious,
+        SUM(CASE WHEN l.SmartBlockTypeId >= 4 AND ISNULL(l.Trusted,0)=1 THEN 1 ELSE 0 END) AS unblocked
+       FROM SmartwifiCustomerClub.dbo.SmartBlockCustomerLogs l WITH (NOLOCK)
+       INNER JOIN SmartwifiCustomerClub.dbo.CustomerClubNews cc WITH (NOLOCK)
+         ON cc.Id = l.CustomerClubId
+       WHERE l.BrandId = @brandId
+         AND ISNULL(l.Archived,0) = 0
+         AND cc.BranchId = @branchId`,
+      { brandId: ctx.brandId, branchId: ctx.branchId },
     ),
     query<{ Name: string; cnt: number; kind: string }>(
       `SELECT
@@ -835,16 +854,20 @@ async function smartBlock(ctx: BranchCtx): Promise<ReportSection> {
           ELSE N'رفع‌مسدودی'
         END AS kind
        FROM SmartwifiCustomerClub.dbo.SmartBlockCustomerLogs l WITH (NOLOCK)
+       INNER JOIN SmartwifiCustomerClub.dbo.CustomerClubNews cc WITH (NOLOCK)
+         ON cc.Id = l.CustomerClubId
        INNER JOIN SmartwifiCustomerClub.dbo.SmartBlockTypes t WITH (NOLOCK)
          ON t.Id = l.SmartBlockTypeId
-       WHERE l.BrandId = @brandId AND ISNULL(l.Archived,0) = 0
+       WHERE l.BrandId = @brandId
+         AND ISNULL(l.Archived,0) = 0
+         AND cc.BranchId = @branchId
        GROUP BY t.Name, t.Id, CASE
           WHEN t.Id >= 4 AND ISNULL(l.Trusted,0)=0 THEN N'مسدود'
           WHEN t.Id < 4 THEN N'مشکوک'
           ELSE N'رفع‌مسدودی'
         END
        ORDER BY COUNT(*) DESC`,
-      { brandId: ctx.brandId },
+      { brandId: ctx.brandId, branchId: ctx.branchId },
     ),
   ])
   const blocked = Number(counts[0]?.blocked ?? 0)
@@ -858,19 +881,19 @@ async function smartBlock(ctx: BranchCtx): Promise<ReportSection> {
         label: 'مسدود شده (فعال)',
         value: `${faInt(blocked)} نفر`,
         tone: blocked > 0 ? 'bad' : 'ok',
-        note: 'همان فیلتر پنل باشگاه: نوع مسدود و هنوز رفع‌نشده',
+        note: 'همان فیلتر پنل باشگاه برای این شعبه: نوع مسدود و هنوز رفع‌نشده',
       },
       {
         label: 'مشکوک (فعال)',
         value: `${faInt(suspicious)} نفر`,
         tone: suspicious > 50 ? 'warn' : 'info',
-        note: 'فیلتر مشکوک‌ها در پنل اسمارت‌بلاک',
+        note: 'فیلتر مشکوک‌های همین شعبه در پنل اسمارت‌بلاک',
       },
       {
         label: 'رفع مسدودی',
         value: `${faInt(unblocked)} نفر`,
         tone: 'info',
-        note: 'قبلاً مسدود بوده و مورد اطمینان شده',
+        note: 'قبلاً مسدود بوده و مورد اطمینان شده (همین شعبه)',
       },
     ],
     rows: byType.slice(0, 10).map((r) => ({

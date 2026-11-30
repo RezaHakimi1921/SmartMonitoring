@@ -134,9 +134,10 @@ WHERE BranchID = @sw
     shouldUsePowerBI: true,
     source: 'SmartPowerBI.dbo.BI_BranchLostCustomers',
     note:
-      'جمع LostThisMonth در بازه / CustomerInLastYear آخرین ماه. CustomerLost موجودی تجمعی است و نباید SUM شود.',
+      'فقط ماه‌های کامل داخل بازه SUM(LostThisMonth)؛ اگر ماه کامل نبود = LostThisMonth آخرین ماه. CustomerLost تجمعی است و SUM نشود.',
     sql: `SELECT
   SUM(ISNULL(LostThisMonth,0)) AS LostSum,
+  COUNT(*) AS FullMonthCount,
   (SELECT TOP 1 CustomerInLastYear
    FROM SmartPowerBI.dbo.BI_BranchLostCustomers WITH (NOLOCK)
    WHERE Branchid = @sw
@@ -144,7 +145,16 @@ WHERE BranchID = @sw
    ORDER BY YearMonth DESC) AS CustomersYear
 FROM SmartPowerBI.dbo.BI_BranchLostCustomers WITH (NOLOCK)
 WHERE Branchid = @sw
-  AND TRY_CAST(YearMonth AS int) BETWEEN @fromYm AND @toYm;`,
+  AND TRY_CAST(YearMonth AS int) BETWEEN @fromYm AND @toYm
+  AND (TRY_CAST(YearMonth AS int) * 100 + 1) >= @fromKey
+  AND (
+    TRY_CAST(YearMonth AS int) * 100
+    + CASE
+        WHEN TRY_CAST(YearMonth AS int) % 100 BETWEEN 1 AND 6 THEN 31
+        WHEN TRY_CAST(YearMonth AS int) % 100 BETWEEN 7 AND 11 THEN 30
+        ELSE 29
+      END
+  ) <= @toKey;`,
   },
   {
     metricId: 'negChargeDays',
@@ -250,12 +260,16 @@ ORDER BY Id DESC;`,
     shouldUsePowerBI: false,
     source: 'SmartwifiCustomerClub.dbo.SmartBlockCustomerLogs',
     note:
-      'همان BrandPanel: مسدود=type>=4 و Trusted=0؛ مشکوک=type<4؛ Archived=0. جمع همهٔ لاگ‌ها غلط است.',
+      'همان BrandPanel: فیلتر شعبه با CustomerClub.BranchId؛ مسدود=type>=4 Trusted=0؛ مشکوک=type<4؛ Archived=0.',
     sql: `SELECT
-  SUM(CASE WHEN SmartBlockTypeId >= 4 AND ISNULL(Trusted,0)=0 THEN 1 ELSE 0 END) AS blocked,
-  SUM(CASE WHEN SmartBlockTypeId < 4 THEN 1 ELSE 0 END) AS suspicious
-FROM SmartwifiCustomerClub.dbo.SmartBlockCustomerLogs WITH (NOLOCK)
-WHERE BrandId = @brandId AND ISNULL(Archived,0) = 0;`,
+  SUM(CASE WHEN l.SmartBlockTypeId >= 4 AND ISNULL(l.Trusted,0)=0 THEN 1 ELSE 0 END) AS blocked,
+  SUM(CASE WHEN l.SmartBlockTypeId < 4 THEN 1 ELSE 0 END) AS suspicious
+FROM SmartwifiCustomerClub.dbo.SmartBlockCustomerLogs l WITH (NOLOCK)
+INNER JOIN SmartwifiCustomerClub.dbo.CustomerClubNews cc WITH (NOLOCK)
+  ON cc.Id = l.CustomerClubId
+WHERE l.BrandId = @brandId
+  AND ISNULL(l.Archived,0) = 0
+  AND cc.BranchId = @branchId;`,
   },
 ]
 
