@@ -8,7 +8,12 @@ import {
 } from 'react-router-dom'
 import { Box, LoadingSpinner, Typography } from '@smartx/design-system'
 import { AppShell } from './components/AppShell'
-import { isStaff, AuthProvider, useAuth } from './lib/authContext'
+import {
+  isStaff,
+  AuthProvider,
+  canAutoOidcRedirect,
+  useAuth,
+} from './lib/authContext'
 import { AdminPage } from './pages/AdminPage'
 import { HelpPage } from './pages/HelpPage'
 import { HistoryPage } from './pages/HistoryPage'
@@ -25,7 +30,7 @@ import { ProfilePage } from './pages/ProfilePage'
 import { PdfPreviewPage } from './pages/PdfPreviewPage'
 
 function RequireAuth() {
-  const { user, loading } = useAuth()
+  const { user, loading, oidcEnabled, startOidcLogin } = useAuth()
   const location = useLocation()
   if (loading) {
     return (
@@ -45,6 +50,23 @@ function RequireAuth() {
     )
   }
   if (!user) {
+    const next = `${location.pathname}${location.search}` || '/'
+    if (oidcEnabled && canAutoOidcRedirect()) {
+      startOidcLogin(next)
+      return (
+        <Box
+          sx={{
+            minHeight: '100vh',
+            display: 'grid',
+            placeItems: 'center',
+          }}
+        >
+          <Typography variant="bodyMedium" color="text.secondary">
+            در حال انتقال به ورود سازمانی…
+          </Typography>
+        </Box>
+      )
+    }
     return (
       <Navigate to="/login" replace state={{ from: location.pathname }} />
     )

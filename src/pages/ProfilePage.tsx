@@ -52,7 +52,7 @@ export function ProfilePage() {
         setToast('رمز عوض شد — دوباره وارد شوید')
         const base = (import.meta.env.BASE_URL || '/').replace(/\/+$/, '')
         window.setTimeout(() => {
-          window.location.href = `${base}/login`
+          window.location.href = `${base}/login?local=1`
         }, 1200)
         return
       }

@@ -28,11 +28,51 @@ async function parseJson<T>(res: Response): Promise<T & { error?: string }> {
   }
 }
 
-export async function fetchMe(): Promise<AuthUser | null> {
+export type OidcStatus = {
+  enabled: boolean
+  loginPath: string
+  localLoginParam: string
+}
+
+export async function fetchOidcStatus(): Promise<OidcStatus> {
+  const res = await fetch(apiUrl('api/auth/oidc/status'), {
+    credentials: 'include',
+  })
+  const data = await parseJson<OidcStatus>(res)
+  if (!res.ok) {
+    return { enabled: false, loginPath: '', localLoginParam: 'local=1' }
+  }
+  return {
+    enabled: !!data.enabled,
+    loginPath: data.loginPath || apiUrl('api/auth/oidc/login'),
+    localLoginParam: data.localLoginParam || 'local=1',
+  }
+}
+
+export async function fetchMe(): Promise<{
+  user: AuthUser | null
+  oidcEnabled: boolean
+}> {
   const res = await fetch(apiUrl('api/auth/me'), { credentials: 'include' })
-  const data = await parseJson<{ user: AuthUser | null }>(res)
+  const data = await parseJson<{
+    user: AuthUser | null
+    oidc?: { enabled?: boolean }
+  }>(res)
   if (!res.ok) throw new Error(data.error || 'خطا در بررسی نشست')
-  return data.user
+  return {
+    user: data.user,
+    oidcEnabled: !!data.oidc?.enabled,
+  }
+}
+
+export function oidcLoginUrl(nextPath: string) {
+  const base = apiUrl('api/auth/oidc/login')
+  const next = nextPath.startsWith('/') && !nextPath.startsWith('//') ? nextPath : '/'
+  return `${base}?next=${encodeURIComponent(next)}`
+}
+
+export function oidcLogoutUrl() {
+  return apiUrl('api/auth/oidc/logout')
 }
 
 export async function login(
@@ -52,7 +92,11 @@ export async function login(
   return data.user
 }
 
-export async function logout(): Promise<void> {
+export async function logout(opts?: { oidc?: boolean }): Promise<void> {
+  if (opts?.oidc) {
+    window.location.href = oidcLogoutUrl()
+    return
+  }
   await fetch(apiUrl('api/auth/logout'), {
     method: 'POST',
     credentials: 'include',

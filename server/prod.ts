@@ -85,6 +85,12 @@ async function serveStatic(
 
 const server = http.createServer(async (req, res) => {
   try {
+    // Allow embedding from Home portal launcher
+    res.setHeader(
+      'Content-Security-Policy',
+      "frame-ancestors 'self' https://home.backoffice.smartx.ir",
+    )
+
     const url = new URL(req.url || '/', `http://127.0.0.1:${PORT}`)
     const stripped = stripBase(url.pathname)
 

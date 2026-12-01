@@ -102,7 +102,8 @@ export function AppShell() {
 
   const onLogout = async () => {
     await logout()
-    navigate('/login', { replace: true })
+    // OIDC logout redirects away; local logout stays in-app
+    navigate('/login?local=1', { replace: true })
   }
 
   const renderNav = (items: NavItem[]) =>

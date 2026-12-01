@@ -11,22 +11,33 @@ export type PublicUser = {
   role: Role
   active: boolean
   createdAt: string
+  email?: string
 }
 
 type StoredUser = PublicUser & {
   passwordHash: string
   salt: string
+  emailVerified?: boolean
+  oidcSub?: string
+  smxGuid?: string
+  ssoPreferredUsername?: string
+  tokenVersion?: number
 }
 
 type Session = {
   token: string
   userId: string
   expiresAt: number
+  sid?: string
+  idToken?: string
+  tokenVersion?: number
 }
 
 type StoreFile = {
   users: StoredUser[]
   sessions: Session[]
+  revokedLogoutJtis?: string[]
+  ssoEmailLinkedAt?: string
 }
 
 const DATA_DIR = path.resolve(process.cwd(), 'data')
@@ -118,6 +129,7 @@ function toPublic(u: StoredUser): PublicUser {
     role: u.role,
     active: u.active,
     createdAt: u.createdAt,
+    email: u.email,
   }
 }
 
@@ -172,7 +184,149 @@ export function userFromToken(token: string | null): PublicUser | null {
   )
   if (!session) return null
   const user = store.users.find((u) => u.id === session.userId && u.active)
-  return user ? toPublic(user) : null
+  if (!user) return null
+  const tv = user.tokenVersion ?? 0
+  if ((session.tokenVersion ?? 0) !== tv) return null
+  return toPublic(user)
+}
+
+export type OidcClaims = {
+  sub: string
+  sid?: string
+  email?: string
+  email_verified?: boolean
+  preferred_username?: string
+  name?: string
+  given_name?: string
+  family_name?: string
+  smx_guid?: string
+}
+
+/** Link SSO identity to an existing Didban user; never creates a new row. */
+export function findOrLinkOidcUser(
+  claims: OidcClaims,
+): { user: PublicUser } | { error: string; status: number } {
+  const store = ensureStore()
+  const sub = (claims.sub || '').trim()
+  if (!sub) return { error: 'شناسه SSO نامعتبر است', status: 401 }
+
+  const guid = (claims.smx_guid || '').trim().toLowerCase()
+  const email = (claims.email || '').trim().toLowerCase()
+  const emailOk = claims.email_verified === true && !!email
+  const preferred = (claims.preferred_username || '')
+    .trim()
+    .toLowerCase()
+    .replace(/@smartx\.ir$/i, '')
+
+  let user =
+    store.users.find((u) => u.oidcSub === sub) ||
+    (guid
+      ? store.users.find((u) => (u.smxGuid || '').toLowerCase() === guid)
+      : undefined) ||
+    (emailOk
+      ? store.users.find((u) => (u.email || '').toLowerCase() === email)
+      : undefined) ||
+    (preferred
+      ? store.users.find(
+          (u) =>
+            (u.ssoPreferredUsername || '').toLowerCase() === preferred ||
+            u.username === preferred,
+        )
+      : undefined)
+
+  if (!user) {
+    return {
+      error: 'دسترسی ندارید — حساب سازمانی شما به دیدبان وصل نشده است',
+      status: 403,
+    }
+  }
+  if (!user.active) {
+    return { error: 'حساب شما غیرفعال است', status: 403 }
+  }
+
+  user.oidcSub = sub
+  if (guid) user.smxGuid = guid
+  if (emailOk) {
+    user.email = email
+    user.emailVerified = true
+  }
+  if (preferred) user.ssoPreferredUsername = preferred
+  const display =
+    (claims.name || '').trim() ||
+    [claims.given_name, claims.family_name].filter(Boolean).join(' ').trim()
+  if (display && display.length >= 2) user.displayName = display
+
+  saveStore(store)
+  return { user: toPublic(user) }
+}
+
+export function createOidcSession(
+  userId: string,
+  opts: { sid?: string; idToken?: string },
+): string {
+  const store = ensureStore()
+  const user = store.users.find((u) => u.id === userId && u.active)
+  if (!user) throw new Error('کاربر پیدا نشد')
+  const token = crypto.randomBytes(32).toString('hex')
+  store.sessions = store.sessions.filter((s) => s.expiresAt > Date.now())
+  store.sessions.push({
+    token,
+    userId,
+    expiresAt: Date.now() + SESSION_DAYS * 24 * 60 * 60 * 1000,
+    sid: opts.sid,
+    idToken: opts.idToken,
+    tokenVersion: user.tokenVersion ?? 0,
+  })
+  saveStore(store)
+  return token
+}
+
+export function destroySessionReturningIdToken(
+  token: string | null,
+): string | null {
+  if (!token) return null
+  const store = ensureStore()
+  const session = store.sessions.find((s) => s.token === token)
+  const idToken = session?.idToken || null
+  store.sessions = store.sessions.filter((s) => s.token !== token)
+  saveStore(store)
+  return idToken
+}
+
+export function revokeOidcSessions(input: {
+  sub?: string
+  sid?: string
+  jti?: string
+}): { ok: boolean; reason?: string } {
+  const store = ensureStore()
+  const jti = (input.jti || '').trim()
+  if (jti) {
+    const seen = store.revokedLogoutJtis || []
+    if (seen.includes(jti)) return { ok: false, reason: 'replay' }
+    store.revokedLogoutJtis = [...seen, jti].slice(-200)
+  }
+
+  const sub = (input.sub || '').trim()
+  const sid = (input.sid || '').trim()
+  let touched = false
+
+  if (sid) {
+    const before = store.sessions.length
+    store.sessions = store.sessions.filter((s) => s.sid !== sid)
+    touched = store.sessions.length !== before
+  }
+
+  if (sub) {
+    const user = store.users.find((u) => u.oidcSub === sub)
+    if (user) {
+      user.tokenVersion = (user.tokenVersion ?? 0) + 1
+      store.sessions = store.sessions.filter((s) => s.userId !== user.id)
+      touched = true
+    }
+  }
+
+  saveStore(store)
+  return { ok: true, reason: touched ? 'revoked' : 'noop' }
 }
 
 export function createUser(

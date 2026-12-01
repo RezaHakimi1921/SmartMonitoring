@@ -3,13 +3,13 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import {
   SESSION_COOKIE,
   createUser,
+  destroySessionReturningIdToken,
   isAdminRole,
   listUsers,
   login,
   logout,
   parseCookies,
   resetPassword,
-  sessionCookiePath,
   setUserActive,
   setUserRole,
   updateOwnProfile,
@@ -17,6 +17,7 @@ import {
   type PublicUser,
   type Role,
 } from './auth'
+import { handleOidcApi, oidcEnabled, sessionSetCookie } from './oidc'
 import {
   defaultConfig,
   loadConfig,
@@ -146,12 +147,8 @@ function requireSuperAdmin(req: IncomingMessage): PublicUser {
 }
 
 function cookieHeader(token: string | null) {
-  const path = sessionCookiePath()
-  if (!token) {
-    return `${SESSION_COOKIE}=; Path=${path}; HttpOnly; SameSite=Lax; Max-Age=0`
-  }
-  const maxAge = 14 * 24 * 60 * 60
-  return `${SESSION_COOKIE}=${encodeURIComponent(token)}; Path=${path}; HttpOnly; SameSite=Lax; Max-Age=${maxAge}`
+  // Prefer OIDC-aware cookie flags (Secure when HTTPS origin)
+  return sessionSetCookie(token)
 }
 
 /** Handles /api/* ; returns true if handled. */
@@ -164,6 +161,8 @@ export async function handleApi(
   if (!pathOnly.startsWith('/api')) return false
 
   try {
+    if (await handleOidcApi(req, res, pathOnly)) return true
+
     if (req.method === 'GET' && pathOnly === '/api/health') {
       await sendJson(res, 200, { ok: true })
       return true
@@ -171,11 +170,12 @@ export async function handleApi(
 
     if (req.method === 'GET' && pathOnly === '/api/auth/me') {
       const user = currentUser(req)
-      await sendJson(res, 200, { user })
+      await sendJson(res, 200, { user, oidc: { enabled: oidcEnabled() } })
       return true
     }
 
     if (req.method === 'POST' && pathOnly === '/api/auth/login') {
+      // When SSO is on, local password login is break-glass only (UI uses ?local=1)
       const body = await readJson<{ username?: string; password?: string }>(req)
       const result = login(body.username || '', body.password || '')
       if (!result) {
@@ -189,8 +189,14 @@ export async function handleApi(
     }
 
     if (req.method === 'POST' && pathOnly === '/api/auth/logout') {
-      logout(sessionToken(req))
-      await sendJson(res, 200, { ok: true }, {
+      if (oidcEnabled()) {
+        // Front-end should hit /api/auth/oidc/logout for full SSO logout;
+        // keep JSON logout for local/break-glass sessions.
+        destroySessionReturningIdToken(sessionToken(req))
+      } else {
+        logout(sessionToken(req))
+      }
+      await sendJson(res, 200, { ok: true, oidcLogout: oidcEnabled() }, {
         'Set-Cookie': cookieHeader(null),
       })
       return true
