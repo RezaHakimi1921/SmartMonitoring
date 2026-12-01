@@ -2,7 +2,7 @@
 import type { FeatureId, ReportSection } from '../data/types'
 import type { ReportSummary, Tone } from '../lib/reportSummary'
 import { TONE_TEXT } from '../lib/reportSummary'
-import { toFaDigits } from '../lib/jalali'
+import { parseFaNumber, toFaDigits } from '../lib/jalali'
 import styles from '../pages/ReportPage.module.css'
 
 type Kpi = {
@@ -27,26 +27,34 @@ function metricFrom(
   return { value: m.value, tone: (m.tone as Tone) || 'info' }
 }
 
-function parsePct(value: string): number | null {
-  const n = Number(
-    String(value)
-      .replace(/[^\d.,]/g, '')
-      .replace(',', '.')
-      .replace(/[^\d.]/g, ''),
-  )
-  return Number.isFinite(n) ? n : null
+/** درصدهای «هرچه بیشتر بهتر» برای امتیاز کلی؛ نرخ ازدست/قطع و مشابه حذف می‌شوند. */
+function isPositivePctMetric(label: string, value: string): boolean {
+  if (!/[٪%]/.test(value)) return false
+  if (/از\s*دست|قطع|بدون\s*شارژ|شکایت|منفی|افت/.test(label)) return false
+  return true
 }
 
-function overallScore(sections: ReportSection[], summary: ReportSummary): number {
+function clampScore(n: number): number {
+  if (!Number.isFinite(n)) return 0
+  return Math.max(0, Math.min(100, Math.round(n)))
+}
+
+/** امتیاز خلاصهٔ گزارش — همیشه بین ۰ تا ۱۰۰ (درس FB-21 کافه موج). */
+export function overallScore(
+  sections: ReportSection[],
+  summary: ReportSummary,
+): number {
   const pcts: number[] = []
   for (const s of sections) {
     for (const m of s.metrics) {
-      const p = parsePct(m.value)
-      if (p != null && String(m.value).includes('%')) pcts.push(p)
+      if (!isPositivePctMetric(m.label, m.value)) continue
+      const p = parseFaNumber(m.value)
+      if (!Number.isFinite(p)) continue
+      pcts.push(Math.max(0, Math.min(100, p)))
     }
   }
   if (pcts.length > 0) {
-    return Math.round(pcts.reduce((a, b) => a + b, 0) / pcts.length)
+    return clampScore(pcts.reduce((a, b) => a + b, 0) / pcts.length)
   }
   const weight = { ok: 88, warn: 68, bad: 42, nodata: 50, info: 70 } as const
   const tones: Tone[] = []
@@ -59,7 +67,7 @@ function overallScore(sections: ReportSection[], summary: ReportSummary): number
     if (summary.ok.length) return 86
     return 0
   }
-  return Math.round(
+  return clampScore(
     tones.reduce((a, t) => a + (weight[t] ?? 70), 0) / tones.length,
   )
 }

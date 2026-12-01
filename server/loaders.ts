@@ -3,8 +3,9 @@ import {
   dateKeyToDate,
   dateKeyToFa,
   faInt,
-  faMoneyRial,
+  faMoney,
   faPercent,
+  normalizeCurrencyUnit,
   toDateKey,
 } from './format'
 import {
@@ -44,6 +45,8 @@ export type BranchCtx = {
   smartwifiBranchId: number
   brandName: string
   branchName: string
+  /** واحد پول بومی برند — همان منطق Insight native */
+  currency: string
 }
 
 type FactAgg = {
@@ -74,6 +77,7 @@ type FactAgg = {
   SubRows: { label: string; value: string }[]
   /** منبع متریک‌های عملکرد: SmartBi */
   source: 'smartbi' | 'fallback'
+  currency: string
 }
 
 const TITLES: Record<FeatureId, string> = {
@@ -116,13 +120,15 @@ export async function resolveBranch(branchId: number): Promise<BranchCtx> {
     smartwifiBranchId: number
     brandName: string
     branchName: string
+    currency: string | null
   }>(
     `SELECT TOP 1
       b.Id AS brandId,
       br.Id AS branchId,
       CAST(ISNULL(br.SmartwifiBranchId, br.Id) AS int) AS smartwifiBranchId,
       LTRIM(RTRIM(b.Name)) AS brandName,
-      LTRIM(RTRIM(br.Name)) AS branchName
+      LTRIM(RTRIM(br.Name)) AS branchName,
+      LTRIM(RTRIM(ISNULL(b.Currency, N'ریال'))) AS currency
     FROM SmartwifiCustomerClub.dbo.Branches br
     INNER JOIN SmartwifiCustomerClub.dbo.Brands b ON b.Id = br.BrandId
     WHERE br.Id = @branchId
@@ -134,7 +140,10 @@ export async function resolveBranch(branchId: number): Promise<BranchCtx> {
   if (!rows[0]) {
     throw new Error('مجموعه پیدا نشد')
   }
-  return rows[0]
+  return {
+    ...rows[0],
+    currency: normalizeCurrencyUnit(rows[0].currency),
+  }
 }
 
 const num = (v: unknown) => Number(v ?? 0) || 0
@@ -180,6 +189,7 @@ async function loadLiveMetrics(
     NewCustomers: 0,
     SubRows: [],
     source: 'smartbi',
+    currency: ctx.currency,
   }
 
   const [subBi, salesBi, satBi, lostBi, creditBi, smsChargeBi, opsDw, subBreakdown] =
@@ -390,6 +400,7 @@ async function loadLiveMetrics(
     DayCount: num(ops?.DayCount),
     NewCustomers: newFromLost || num(ops?.NewCustomers),
     source: minFacture > 0 || salesOrders > 0 || reviews > 0 ? 'smartbi' : 'fallback',
+    currency: ctx.currency,
     SubRows: subBreakdown
       .filter((r) => (r.PersianName || '').trim() !== 'کل')
       .slice(0, 8)
@@ -419,10 +430,12 @@ function overall(f: FactAgg): ReportSection {
   const avg = f.FactureCount > 0 ? f.PriceSum / f.FactureCount : 0
   const sat =
     f.SurveyTotalRated > 0
-      ? (f.SurveySatisfied / f.SurveyTotalRated) * 100
+      ? Math.min(100, (f.SurveySatisfied / f.SurveyTotalRated) * 100)
       : 0
   const engage =
-    f.FactureCount > 0 ? (f.SurveyEngaged / f.FactureCount) * 100 : 0
+    f.FactureCount > 0
+      ? Math.min(100, (f.SurveyEngaged / f.FactureCount) * 100)
+      : 0
   const hints: ReportSection['hints'] = []
   if (f.FactureCount === 0 && f.DayCount === 0 && f.Customers === 0) {
     return emptySection('overall', 'برای این شعبه در بازه انتخابی ردیفی نیست')
@@ -453,8 +466,9 @@ function overall(f: FactAgg): ReportSection {
       },
       {
         label: 'میانگین سفارش',
-        value: faMoneyRial(avg),
+        value: faMoney(avg, f.currency),
         tone: 'info',
+        note: `واحد پول برند: ${normalizeCurrencyUnit(f.currency)} — مثل اینسایت`,
       },
       {
         label: 'رضایت مشتریان',
@@ -473,7 +487,7 @@ function overall(f: FactAgg): ReportSection {
 
 function subscription(f: FactAgg): ReportSection {
   const base = f.MinFactureCount > 0 ? f.MinFactureCount : f.FactureCount
-  const pct = base > 0 ? (f.SubCount / base) * 100 : 0
+  const pct = base > 0 ? Math.min(100, (f.SubCount / base) * 100) : 0
   const tone = toneByHigherBetter(pct, getThresholds().subscription)
   const hints: ReportSection['hints'] = []
   if (tone === 'bad' || tone === 'warn') {
@@ -517,14 +531,16 @@ function subscription(f: FactAgg): ReportSection {
 function survey(f: FactAgg): ReportSection {
   const sat =
     f.SurveyTotalRated > 0
-      ? (f.SurveySatisfied / f.SurveyTotalRated) * 100
+      ? Math.min(100, (f.SurveySatisfied / f.SurveyTotalRated) * 100)
       : 0
   const responses = f.SurveyEngaged
   const canEngageRate =
     f.SurveyCount > 0 &&
     responses > 0 &&
     responses <= f.SurveyCount * 1.2
-  const engage = canEngageRate ? (responses / f.SurveyCount) * 100 : 0
+  const engage = canEngageRate
+    ? Math.min(100, (responses / f.SurveyCount) * 100)
+    : 0
   const satTone = toneByHigherBetter(sat, getThresholds().satisfaction)
   const engTone = toneByHigherBetter(engage, getThresholds().surveyResponse)
   return {
@@ -558,7 +574,9 @@ function survey(f: FactAgg): ReportSection {
 
 function credit(f: FactAgg): ReportSection {
   const useRate =
-    f.CreatedPrice > 0 ? (f.UsedPrice / f.CreatedPrice) * 100 : 0
+    f.CreatedPrice > 0
+      ? Math.min(100, (f.UsedPrice / f.CreatedPrice) * 100)
+      : 0
   const noCreditData = f.CreatedAct === 0 && f.UsedAct === 0
   const useTone = toneByHigherBetter(useRate, getThresholds().creditUse)
   return {
@@ -583,7 +601,7 @@ function credit(f: FactAgg): ReportSection {
       },
       {
         label: 'مبلغ تولید / مصرف',
-        value: `${faMoneyRial(f.CreatedPrice)} / ${faMoneyRial(f.UsedPrice)}`,
+        value: `${faMoney(f.CreatedPrice, f.currency)} / ${faMoney(f.UsedPrice, f.currency)}`,
         tone: 'info',
       },
     ],
@@ -592,7 +610,9 @@ function credit(f: FactAgg): ReportSection {
 
 function creditGeneration(f: FactAgg): ReportSection {
   const useRate =
-    f.CreatedPrice > 0 ? (f.UsedPrice / f.CreatedPrice) * 100 : 0
+    f.CreatedPrice > 0
+      ? Math.min(100, (f.UsedPrice / f.CreatedPrice) * 100)
+      : 0
   const noCreditData = f.CreatedAct === 0 && f.CreatedPrice === 0
   const suggestPct = noCreditData ? 5 : useRate < 20 ? 7 : useRate < 35 ? 5 : 3
   const suggestDays = noCreditData ? 30 : useRate < 20 ? 45 : 30
@@ -807,7 +827,7 @@ async function groups(ctx: BranchCtx): Promise<ReportSection> {
       label: g.Name,
       value:
         (g.MaxTotalShopping || 0) > 0
-          ? `${faMoneyRial(g.MinTotalShopping)} تا ${faMoneyRial(g.MaxTotalShopping)}`
+          ? `${faMoney(g.MinTotalShopping, ctx.currency)} تا ${faMoney(g.MaxTotalShopping, ctx.currency)}`
           : 'بدون بازه مبلغی',
     })),
     hints: [
@@ -1007,37 +1027,39 @@ async function brandSettings(ctx: BranchCtx): Promise<ReportSection> {
   const creditCap = (v: unknown) => {
     const n = Number(v ?? 0)
     if (!Number.isFinite(n) || n <= 0) return 'بدون سقف / صفر'
-    return faMoneyRial(n)
+    return faMoney(n, ctx.currency)
   }
+  // نام‌ها = دقیقاً Display تنظیمات برند باشگاه (BrandSetting / DomainClass.Brand)
   const clubRows: { label: string; value: string }[] = b
     ? [
         {
-          label: 'اعتبار روی فاکتور تخفیف‌دار',
+          label:
+            'آیا به فاکتورهایی که شامل تخفیف بوده اعتبار باشگاه تعلق گیرد؟',
           value: yesNo(b.HasDicountCanGetCredit),
         },
         {
-          label: 'فقط فاکتور تسویه‌شده',
+          label: 'تنها فاکتور های تسویه شده شامل محاسبات باشگاه شوند',
           value: yesNo(b.JustPaid),
         },
         {
-          label: 'سقف اعتبار پویا (مشتری)',
+          label: 'سقف اعتبار کیف پول مشتری',
           value: creditCap(b.MaxDynamicCredit),
         },
         {
-          label: 'سقف تولید اعتبار',
+          label: 'حداکثر اعتبار تولیدی به ازای هر شرط خرید',
           value: creditCap(b.MaxGenerateCredit),
         },
         {
-          label: 'سقف مصرف اعتبار',
+          label: 'حداکثر اعتبار قابل استفاده',
           value: creditCap(b.MaxUsableCredit),
         },
         {
-          label: 'سقف مصرف روزانه',
+          label: 'سقف اعتبار قابل استفاده در روز',
           value: creditCap(b.MaxCreditUsablePerDay),
         },
         {
-          label: 'حداقل مبلغ فاکتور برای محاسبه',
-          value: faMoneyRial(Number(b.MinFacturePriceToCalc ?? 0)),
+          label: 'حداقل مبلغ فاکتور برای محاسبه تعداد خرید',
+          value: faMoney(Number(b.MinFacturePriceToCalc ?? 0), ctx.currency),
         },
       ]
     : []
@@ -1062,16 +1084,17 @@ async function brandSettings(ctx: BranchCtx): Promise<ReportSection> {
         tone: clubOff ? 'bad' : 'ok',
       },
       {
-        label: 'اعتبار روی فاکتور تخفیف‌دار',
+        label:
+          'آیا به فاکتورهایی که شامل تخفیف بوده اعتبار باشگاه تعلق گیرد؟',
         value: b ? yesNo(b.HasDicountCanGetCredit) : '—',
         tone: !b ? 'info' : discountOk ? 'ok' : 'warn',
         note: 'تنظیم برند باشگاه — برای تماس بعد تمدید چک شود',
       },
       {
-        label: 'فقط فاکتور تسویه‌شده',
+        label: 'تنها فاکتور های تسویه شده شامل محاسبات باشگاه شوند',
         value: b ? yesNo(b.JustPaid) : '—',
         tone: 'info',
-        note: 'JustPaid در تنظیمات برند',
+        note: 'تنظیمات برند باشگاه',
       },
     ],
     rows: [
@@ -1085,7 +1108,7 @@ async function brandSettings(ctx: BranchCtx): Promise<ReportSection> {
       ...(b
         ? [
             {
-              text: `تنظیمات باشگاه: تخفیف‌دار=${yesNo(b.HasDicountCanGetCredit)} · فقط تسویه=${yesNo(b.JustPaid)} · سقف پویا=${creditCap(b.MaxDynamicCredit)}`,
+              text: `تنظیمات باشگاه: تخفیف‌دار=${yesNo(b.HasDicountCanGetCredit)} · فقط تسویه=${yesNo(b.JustPaid)} · سقف کیف پول=${creditCap(b.MaxDynamicCredit)}`,
               tone: (!discountOk ? 'warn' : 'ok') as 'warn' | 'ok',
             },
           ]
@@ -1226,38 +1249,44 @@ const CLUB_BRAND_DIAG_META: {
 }[] = [
   {
     id: 901,
-    title: 'اعتبار روی فاکتور تخفیف‌دار',
+    title:
+      'آیا به فاکتورهایی که شامل تخفیف بوده اعتبار باشگاه تعلق گیرد؟',
     field: 'HasDicountCanGetCredit',
     kind: 'bool',
   },
-  { id: 902, title: 'فقط فاکتور تسویه‌شده', field: 'JustPaid', kind: 'bool' },
+  {
+    id: 902,
+    title: 'تنها فاکتور های تسویه شده شامل محاسبات باشگاه شوند',
+    field: 'JustPaid',
+    kind: 'bool',
+  },
   {
     id: 903,
-    title: 'سقف اعتبار پویا (مشتری)',
+    title: 'سقف اعتبار کیف پول مشتری',
     field: 'MaxDynamicCredit',
     kind: 'money',
   },
   {
     id: 904,
-    title: 'سقف تولید اعتبار',
+    title: 'حداکثر اعتبار تولیدی به ازای هر شرط خرید',
     field: 'MaxGenerateCredit',
     kind: 'money',
   },
   {
     id: 905,
-    title: 'سقف مصرف اعتبار',
+    title: 'حداکثر اعتبار قابل استفاده',
     field: 'MaxUsableCredit',
     kind: 'money',
   },
   {
     id: 906,
-    title: 'سقف مصرف روزانه',
+    title: 'سقف اعتبار قابل استفاده در روز',
     field: 'MaxCreditUsablePerDay',
     kind: 'money',
   },
   {
     id: 907,
-    title: 'حداقل مبلغ فاکتور برای محاسبه',
+    title: 'حداقل مبلغ فاکتور برای محاسبه تعداد خرید',
     field: 'MinFacturePriceToCalc',
     kind: 'money',
   },
@@ -1300,7 +1329,9 @@ async function loadClubBrandDiags(
     }
     const n = Number(raw ?? 0)
     const label =
-      !Number.isFinite(n) || n <= 0 ? 'بدون سقف / صفر' : faMoneyRial(n)
+      !Number.isFinite(n) || n <= 0
+        ? 'بدون سقف / صفر'
+        : faMoney(n, ctx.currency)
     return {
       id: m.id,
       title: m.title,
